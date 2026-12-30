@@ -312,15 +312,6 @@ int RunFrame(int bDraw, int bPause, bool updateNetInputs)
 
   bool updated = UpdateInputs(bPause, updateNetInputs);
   if (!updated) { return 1; }
-
-  // Paused: UpdateInputs refreshed the burner inputs so the UI stays live, and nothing below
-  // should run -- no emulation, no frame counters, no A/V, no lua frame boundary.  All of that
-  // used to live inside the not-paused branch of this function; b0f9decd5 hoisted it to the top
-  // level when it extracted UpdateInputs, which is what let the game keep advancing while paused.
-  // NOTE: The condition must match UpdateInputs exactly, so FFWD still overrides pause.
-  if (bPause && !bAppDoFast) {
-    return 0;
-  }
   // nCurrentFrame
   //if (RecordMem) {
   //  if (MemRecorder)
