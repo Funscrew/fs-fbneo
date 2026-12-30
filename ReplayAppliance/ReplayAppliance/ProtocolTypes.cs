@@ -32,6 +32,7 @@ public static class GGPOConsts
   public const int UNLIMITED_TIME = -1;
   public const int NO_TIMEOUT = -1;
   public const int DEFAULT_CONNECT_TIMEOUT = 5000;
+  public const int DEFAULT_JOIN_TIMEOUT = 60000;
 
   public const int REPLAY_APPLIANCE_PORT = 7003;
   public const int FRONT_DOOR_PORT = 5000;         // NOTE: This is the port that the 'front door' listens on.
@@ -537,6 +538,21 @@ public struct UdpMsg
         throw new InvalidOperationException($"Unsupported type: {header.type}!");
     }
 
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  /// <summary>
+  /// Is this a message that a player could have sent, and did all of it arrive?
+  /// Always check this for data from the internet, as the handlers trust the sizes in the message.
+  /// </summary>
+  public unsafe bool IsComplete(int receivedSize)
+  {
+    if (receivedSize < sizeof(MessageHeader)) { return false; }
+    if (header.type < EMsgType.SyncRequest || header.type > EMsgType.Datagram) { return false; }
+    if (header.type == EMsgType.Input && u.input.num_bits > GGPOConsts.MAX_COMPRESSED_BITS) { return false; }
+    if (header.type == EMsgType.Datagram && u.datagram.dataSize > GGPOConsts.MAX_GGPO_DATA_SIZE) { return false; }
+
+    return receivedSize >= PacketSize();
   }
 
   // -------------------------------------------------------------------------------------------------------------

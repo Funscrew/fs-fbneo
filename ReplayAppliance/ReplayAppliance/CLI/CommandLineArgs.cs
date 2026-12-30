@@ -115,6 +115,7 @@ public class SessionRequestOptions : ICommand
 public class ReplayApplianceOptions : ICommand
 {
   public Int32 ServicePort = 5000;
+  public String ServiceAddress = "127.0.0.1";
   public Int32 ReplayPort = 7002;
   public Boolean UseTestSession = false;
   public String ReplayDataDir = "replay-data";
@@ -125,6 +126,7 @@ public class ReplayApplianceOptions : ICommand
   {
     var res = new ReplayApplianceOptions();
     res.ServicePort = table.GetInt("ServicePort", 5000);
+    res.ServiceAddress = table.GetString("ServiceAddress", "127.0.0.1");
     res.ReplayPort = table.GetInt("ReplayPort", 7002);
     res.UseTestSession = table.GetBool("UseTestSession", false);
     res.ReplayDataDir = table.GetString("ReplayDataDir", "replay-data");
@@ -152,6 +154,15 @@ public class ReplayApplianceOptions : ICommand
     servicePortOption.Aliases = new[] { "--service-port" };
     servicePortOption.Options = null;
     res.Options.Add(servicePortOption);
+
+    var serviceAddressOption = new CommandOption();
+    serviceAddressOption.Name = "ServiceAddress";
+    serviceAddressOption.HelpText = "Address to listen on for session start requests.  Only this machine can make them by default.";
+    serviceAddressOption.DataType = typeof(String);
+    serviceAddressOption.IsRequired = false;
+    serviceAddressOption.Aliases = new[] { "--service-address" };
+    serviceAddressOption.Options = null;
+    res.Options.Add(serviceAddressOption);
 
     var replayPortOption = new CommandOption();
     replayPortOption.Name = "ReplayPort";

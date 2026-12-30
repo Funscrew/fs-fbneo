@@ -2,6 +2,7 @@
 using drewCo.Tools.Logging;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 
 namespace funscrew.Clients;
@@ -160,34 +161,99 @@ public class ReplayAppliance
   // --------------------------------------------------------------------------------------------------------------------------
   public void Update()
   {
-    lock (SessionLock)
+    // FIX: This is going to create garbage....
+    EndPoint ep = new IPEndPoint(IPAddress.Any, 0);//  default!;
+
+    while (IsWorking)
     {
-      // FIX: This is going to create garbage....
-      EndPoint ep = new IPEndPoint(IPAddress.Any, 0);//  default!;
-
-      while (IsWorking)
+      // NOTE: This waits for data, so don't hold the lock or new sessions can't start.
+      int received = ReceivePacket(ref ep);
+      if (received == 0)
       {
-        int received = UDP.Receive(_ReceiveBuffer, ref ep);
-        if (received == 0)
-        {
-          break;
-        }
+        break;
+      }
 
-        UdpMsg msg = new UdpMsg();
-        UdpMsg.FromBytes(_ReceiveBuffer, ref msg, received);
-
-        ReplaySession? sess = DeliverMessage(ref msg, received, (IPEndPoint)ep);
-        if (sess == null)
-        {
-          Log.Error("Could not deliver message to session!  It may not be in service anymore....");
-        }
+      lock (SessionLock)
+      {
+        if (received > 0) { HandlePacket(received, (IPEndPoint)ep); }
 
         // Here we want to run updates after a certain amount of time.....
         UpdateSessions();
       }
+    }
 
+    lock (SessionLock)
+    {
       UpdateSessions();
     }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <returns>The size of the packet, zero if there is nothing to read, or -1 if the packet can't be used.</returns>
+  private int ReceivePacket(ref EndPoint from)
+  {
+    try
+    {
+      return UDP.Receive(_ReceiveBuffer, ref from);
+    }
+    catch (SocketException ex)
+    {
+      ReportDroppedPacket(ex.Message);
+      return -1;
+    }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <summary>
+  /// Anyone can send us anything, so a bad packet may never affect more than the session that it belongs to.
+  /// </summary>
+  private void HandlePacket(int received, IPEndPoint from)
+  {
+    UdpMsg msg = new UdpMsg();
+    UdpMsg.FromBytes(_ReceiveBuffer, ref msg, received);
+    if (!msg.IsComplete(received))
+    {
+      ReportDroppedPacket("malformed");
+      return;
+    }
+
+    ReplaySession? sess = FindSession(ref msg, from);
+    if (sess == null)
+    {
+      ReportDroppedPacket("no session");
+      return;
+    }
+
+    try
+    {
+      sess.DeliverMessage(ref msg, received, from);
+    }
+    catch (Exception ex)
+    {
+      Log.Error($"Session: {sess.SessionId} was ended by a bad message: {ex.Message}");
+      sess.End(ECompletionReason.Error);
+      EndSession(sess);
+    }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  private const milliseconds DROPPED_REPORT_INTERVAL = 60000;
+  private int DroppedPackets = 0;
+  private long LastDroppedReport = -DROPPED_REPORT_INTERVAL;
+
+  /// <summary>
+  /// One line per packet would let anyone fill up the disk.
+  /// </summary>
+  private void ReportDroppedPacket(string reason)
+  {
+    ++DroppedPackets;
+
+    long now = this.Clock.CurTime;
+    if (now - LastDroppedReport < DROPPED_REPORT_INTERVAL) { return; }
+
+    Log.Warning($"Dropped {DroppedPackets} packet(s) since the last report.  Latest reason: {reason}");
+    DroppedPackets = 0;
+    LastDroppedReport = now;
   }
 
   // --------------------------------------------------------------------------------------------------------------------------
@@ -207,7 +273,15 @@ public class ReplayAppliance
       for (int i = 0; i < len; i++)
       {
         var sess = ActiveSessions[i];
-        sess.DoPoll();
+        try
+        {
+          sess.DoPoll();
+        }
+        catch (Exception ex)
+        {
+          Log.Error($"Session: {sess.SessionId} was ended by an error: {ex.Message}");
+          sess.End(ECompletionReason.Error);
+        }
 
         if (sess.IsComplete) { CompleteSessions.Add(sess); }
       }
@@ -217,6 +291,21 @@ public class ReplayAppliance
     }
   }
 
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <summary>
+  /// Finish all of the recordings and tell the players that we are leaving.
+  /// </summary>
+  public void EndAllSessions()
+  {
+    lock (SessionLock)
+    {
+      foreach (var sess in ActiveSessions.ToArray())
+      {
+        sess.End(ECompletionReason.NormalDisconnect);
+        EndSession(sess);
+      }
+    }
+  }
 
   // --------------------------------------------------------------------------------------------------------------------------
   private void CleanupCompleteSessions()
@@ -272,64 +361,43 @@ public class ReplayAppliance
 
       while (IsWorking)
       {
-        this.Update();
+        try
+        {
+          this.Update();
+        }
+        catch (Exception ex)
+        {
+          Log.Exception(ex);
+          Thread.Sleep(UPDATE_INTERVAL);
+        }
       }
 
-      int x = 10;
+      EndAllSessions();
     });
 
     return res;
   }
 
   // --------------------------------------------------------------------------------------------------------------------------
-  private ReplaySession? DeliverMessage(ref UdpMsg msg, int received, IPEndPoint receivedFrom)
+  private ReplaySession? FindSession(ref UdpMsg msg, IPEndPoint receivedFrom)
   {
     // NOTE: This is going to make garbage.... lame!
     // SocketAddress ipa = receivedFrom.Serialize();
     AddrHash hashedAddr = IUdpBlaster.GetAddrHash(receivedFrom);
 
-    ReplaySession? useSession = null!;
+    if (AddressToSession.TryGetValue(hashedAddr, out ReplaySession? sess)) { return sess; }
 
-    if (msg.header.type == EMsgType.SyncRequest && !this.AddressToSession.ContainsKey(hashedAddr)) // .Keys.Contains(hashedAddr))
-    {
-      // Validate session ID!
-      // TODO : We should return null and add the blacklist code in the calling function!
-      var sid = msg.u.sync_request.session_id;
-      if (!this.IdToSession.TryGetValue(sid, out useSession))
-      {
-        Log.Warning($"Invalid session ID!  Connection from: {receivedFrom.ToString()} should be blacklisted!");
-        UDP.Blacklist.Add(hashedAddr);
-        return null;
-      }
+    // Players have to introduce themselves with a sync request first.
+    // NOTE: Unknown addresses are not blacklisted.  They can be from players that are late or whose session just ended,
+    // and their next match will probably come from the same address.
+    if (msg.header.type != EMsgType.SyncRequest) { return null; }
 
-      // We are going to add this connection....
-      lock (SessionLock)
-      {
-        // var ep = ConnectNewClient(ref msg, receivedFrom);
-        // NOTE: We should have a sync request with the correct request ID set!
-        // Don't know what to do if we don't... probably just ignore it...
-        var newEndpoint = AddReplayEndpoint(useSession, receivedFrom, msg);
-        AddressToSession.Add(hashedAddr, useSession);
-      }
-    }
-    else
-    {
-      // We should not get to this branch for clients were we have not received a sync request first!
-      AddressToSession.TryGetValue(hashedAddr, out useSession);
-      if (useSession == null)
-      {
-        // Sometimes we can get the last few packets or whatever after a disconnect from a legitimate session that no longer exists.
-        // I don't think that blowing up the appliance is a good idea either, so we might have to just
-        // put these on some kind of "suspicious" list and trigger a blacklist if there are too many of them?
-        Log.Debug($"There is no sessions associated with the address: {receivedFrom.ToString()}");
-        return null;
-      }
-    }
+    ref SyncRequest request = ref msg.u.sync_request;
+    if (!IdToSession.TryGetValue(request.session_id, out sess) || !sess.HasSpotFor(request.player_index)) { return null; }
 
-    useSession.DeliverMessage(ref msg, received, receivedFrom);
-
-    return useSession;
-
+    AddReplayEndpoint(sess, receivedFrom, msg);
+    AddressToSession.Add(hashedAddr, sess);
+    return sess;
   }
 
 

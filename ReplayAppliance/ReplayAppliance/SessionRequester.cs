@@ -7,6 +7,10 @@ namespace funscrew;
 // ============================================================================================================================
 public class SessionRequester
 {
+  public const string REQUEST_PREFIX = "--BEGIN--";
+  public const string RESPONSE_PREFIX = "--START--";
+  public const string MESSAGE_SUFFIX = "--END--";
+
   public SessionRequestOptions Options { get; private set; }
 
   // --------------------------------------------------------------------------------------------------------------------------
@@ -37,11 +41,11 @@ public class SessionRequester
         };
         string argsString = JsonSerializer.Serialize(args);
 
-        var toSend = Encoding.UTF8.GetBytes($"--BEGIN--{argsString}--END--");
+        var toSend = Encoding.UTF8.GetBytes($"{REQUEST_PREFIX}{argsString}{MESSAGE_SUFFIX}");
         stream.Write(toSend.AsSpan());
 
 
-        SessionRequestResponse response = ReadMessageFromStream<SessionRequestResponse>(stream);
+        SessionRequestResponse response = ReadMessageFromStream<SessionRequestResponse>(stream, RESPONSE_PREFIX);
         return response;
       }
     }
@@ -51,7 +55,7 @@ public class SessionRequester
   // --------------------------------------------------------------------------------------------------------------------------
   // TODO: SHARE:
   // This should go into some kind of shared library....
-  public static T ReadMessageFromStream<T>(NetworkStream stream, int maxSize = 0x400)
+  public static T ReadMessageFromStream<T>(Stream stream, string prefix, int maxSize = 0x400)
   {
     // Let's get the response.....
     var buffer = new byte[0x400];
@@ -62,6 +66,10 @@ public class SessionRequester
     while (true)
     {
       int size = stream.Read(buffer, 0, buffer.Length);
+      if (size == 0)
+      {
+        throw new InvalidOperationException("The connection was closed before the full message arrived!");
+      }
       string nextChunk = Encoding.UTF8.GetString(buffer, 0, size);
       allData += nextChunk;
 
@@ -70,17 +78,17 @@ public class SessionRequester
       {
         throw new InvalidOperationException("Max data size exceeded!");
       }
-      if (allData.EndsWith("--END--"))
+      if (allData.EndsWith(MESSAGE_SUFFIX))
       {
         // TODO: We will deserialize the response.
         // This is the end of the response!
-        if (!allData.StartsWith("--START--"))
+        if (!allData.StartsWith(prefix))
         {
           throw new InvalidOperationException("Invalid request data (header)!");
         }
 
-        var checkSize = ("--START--".Length) + ("--END--".Length);
-        string responseData = allData.Substring("--START--".Length, allData.Length - checkSize);
+        var checkSize = prefix.Length + MESSAGE_SUFFIX.Length;
+        string responseData = allData.Substring(prefix.Length, allData.Length - checkSize);
 
         var res = JsonSerializer.Deserialize<T>(responseData);
         if (res == null)
@@ -105,17 +113,40 @@ public class SessionOptions
   /// <summary>
   /// NOTE: This says 'max player count', but is really the total count of expected players for the session.  When protocol gets updated, we can think about stuff like absolute max + players jumping in and out of a session.
   /// </summary>
-  public uint16_t MaxPlayerCount = 0;
-  public uint16_t TotalInputSize = 0;
+  public uint16_t MaxPlayerCount { get; set; } = 0;
+  public uint16_t TotalInputSize { get; set; } = 0;
   public string[] PlayerNames { get; set; }
 
   public int ConnectTimeout { get; set; } = GGPOConsts.DEFAULT_CONNECT_TIMEOUT;
+
+  /// <summary>
+  /// How long to wait for every player to show up, in milliseconds, before the session is dropped.
+  /// </summary>
+  public int JoinTimeout { get; set; } = GGPOConsts.DEFAULT_JOIN_TIMEOUT;
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <returns>What is wrong with these options, or null if they can be used.</returns>
+  public string? GetProblem()
+  {
+    if (string.IsNullOrEmpty(GameName) || GameName.Length > GGPOConsts.MAX_NAME_SIZE || !GameName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-'))
+    {
+      return "Invalid game name!";
+    }
+    if (MaxPlayerCount != GameRecorder.MAX_PLAYERS) { return $"Only {GameRecorder.MAX_PLAYERS} player games can be recorded!"; }
+    if (PlayerNames == null || PlayerNames.Length != MaxPlayerCount || PlayerNames.Any(x => x == null)) { return "There must be one name for each player!"; }
+
+    int maxInputSize = GameInput.GAMEINPUT_MAX_BYTES * MaxPlayerCount;
+    if (TotalInputSize == 0 || TotalInputSize > maxInputSize || TotalInputSize % MaxPlayerCount != 0) { return "Invalid input size!"; }
+
+    return null;
+  }
 }
 
 // ============================================================================================================================
 public class SessionRequestResponse
 {
   public const int CODE_OK = 0;
+  public const int CODE_ERROR = 1;
 
   /// <summary>
   /// Can be an error, or any other message we might want to send....

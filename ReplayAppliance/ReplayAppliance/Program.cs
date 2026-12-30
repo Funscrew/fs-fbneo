@@ -98,11 +98,15 @@ public partial class Program
 
       var sp = new SessionPrimer(ops, replayAppliance);
 
-      Console.CancelKeyPress += (s, e) =>
+      // Give the recordings a chance to finish before we go.
+      Action<PosixSignalContext> shutdown = context =>
       {
+        context.Cancel = true;
         replayAppliance.EndWork();
         sp.EndListen();
       };
+      using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, shutdown);
+      using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, shutdown);
 
       // Session Primer looks for TCP traffic to begin new sessions.
       Task[] fdTasks = sp.BeginListen();

@@ -11,6 +11,11 @@ namespace funscrew.Clients
   {
     public static int MAX_ACKS = 0x100;
 
+    /// <summary>
+    /// A player that we haven't heard from in this long (in ms.) has crashed or lost their connection.
+    /// </summary>
+    public const int IDLE_TIMEOUT = 15000;
+
     private ReplaySession Session = null!;
 
     /// <summary>
@@ -47,6 +52,14 @@ namespace funscrew.Clients
           ConnectionTimedOut = true;
           return;
         }
+      }
+
+      if (_current_state == EClientState.Running && Client.CurTime - _last_recv_time > IDLE_TIMEOUT)
+      {
+        Log.Warning($"Player: {this.PlayerIndex} has gone quiet and will be disconnected!");
+        ConnectionTimedOut = true;
+        Disconnect(Client.CurrentFrame, true);
+        return;
       }
 
       base.OnLoopPoll();
