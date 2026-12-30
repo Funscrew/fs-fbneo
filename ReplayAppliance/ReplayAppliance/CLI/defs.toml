@@ -28,6 +28,10 @@ PlayerNames = "Echoman, Screwie"
 # @ALIAS --service-port
 ServicePort = 5000
 
+# Address to listen on for session start requests.  Only this machine can make them by default.
+# @ALIAS --service-address
+ServiceAddress = "127.0.0.1"
+
 # (UDP) Port where replay data will be sent.
 # @ALIAS --replay-port
 ReplayPort = 7002

@@ -115,7 +115,7 @@ public class GGPOEndpoint
   private uint32_t SyncStartTime = 0;
 
   private uint _last_send_time = 0;
-  private uint _last_recv_time = 0;
+  protected uint _last_recv_time = 0;
   private uint _shutdown_timeout = 0;
   private bool _disconnect_event_sent = false;
 
@@ -425,6 +425,7 @@ public class GGPOEndpoint
             {
               bool on = BitVector.ReadBit(bits, ref offset) == 1;
               int button = BitVector.ReadNibblet(bits, ref offset);
+              Utils.ASSERT(button < GameInput.BITS_SIZE * 8, "Invalid button number!");
               if (useInputs)
               {
                 if (on)

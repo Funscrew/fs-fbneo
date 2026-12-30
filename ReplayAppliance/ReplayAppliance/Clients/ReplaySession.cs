@@ -56,6 +56,8 @@ public class ReplaySession : IGGPOClient
 
   public bool IsSyncing { get; private set; } = true;
 
+  private int StartTime = 0;
+
   // --------------------------------------------------------------------------------------------------------------------------
   public ReplaySession(IClockSource clock_, IUdpBlaster udp_, UInt64 sessionId_, GameRecorder recorder_, SessionOptions sessOps_, GGPOSessionCallbacks callbacks_)
   {
@@ -67,6 +69,7 @@ public class ReplaySession : IGGPOClient
     Callbacks = callbacks_;
     State = EReplaySessionState.Initializing;
     IsSyncing = true;
+    StartTime = CurTime;
 
     var syncOps = new SyncOptions()
     {
@@ -119,6 +122,20 @@ public class ReplaySession : IGGPOClient
       throw new ArgumentOutOfRangeException($"Invalid {nameof(index)}!");
     }
     return Endpoints[index];
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <summary>
+  /// Can a player with this index still join?
+  /// </summary>
+  public bool HasSpotFor(int playerIndex)
+  {
+    if (IsComplete || playerIndex >= SessionArgs.MaxPlayerCount) { return false; }
+    for (int i = 0; i < EndpointCount; i++)
+    {
+      if (Endpoints[i].PlayerIndex == playerIndex) { return false; }
+    }
+    return true;
   }
 
   // --------------------------------------------------------------------------------------------------------------------------
@@ -179,14 +196,37 @@ public class ReplaySession : IGGPOClient
 
     Log.Verbose("The session is complete, all clients will be disconnected!");
 
-    DisconnectAll();
+    try
+    {
+      DisconnectAll();
+    }
+    finally
+    {
+      Recorder.CompleteReplay(curFrame, reason, errReason, message);
 
-    Recorder.CompleteReplay(curFrame, reason, errReason, message);
+      // NOTE: We can add more logging here if we wanted to.
 
-    // NOTE: We can add more logging here if we wanted to.
+      State = EReplaySessionState.Complete;
+      this.IsComplete = true;
+    }
+  }
 
-    State = EReplaySessionState.Complete;
-    this.IsComplete = true;
+  // --------------------------------------------------------------------------------------------------------------------------
+  /// <summary>
+  /// End the session early.  Everything that was recorded so far is kept.
+  /// </summary>
+  internal void End(ECompletionReason reason)
+  {
+    try
+    {
+      CompleteSession(CurrentFrame, reason, EErrorReason.None, null);
+    }
+    catch (Exception ex)
+    {
+      Log.Error($"Session: {this.SessionId} could not be ended properly: {ex.Message}");
+      State = EReplaySessionState.Complete;
+      this.IsComplete = true;
+    }
   }
 
   // --------------------------------------------------------------------------------------------------------------------------
@@ -228,6 +268,14 @@ public class ReplaySession : IGGPOClient
   /// </summary>
   internal void DoPoll()
   {
+    int joinTimeout = SessionArgs.JoinTimeout;
+    if (State == EReplaySessionState.Initializing && joinTimeout != GGPOConsts.NO_TIMEOUT && CurTime - StartTime > joinTimeout)
+    {
+      Log.Info($"Session: {this.SessionId} was dropped because not every player joined.");
+      CompleteSession(CurrentFrame, ECompletionReason.ConnectionTimeout, EErrorReason.None, null);
+      return;
+    }
+
     for (int i = 0; i < EndpointCount; i++)
     {
       if (Endpoints[i].IsDisconnected)
