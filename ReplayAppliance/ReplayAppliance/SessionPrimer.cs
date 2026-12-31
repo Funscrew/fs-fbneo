@@ -18,6 +18,10 @@ public class SessionPrimer : IDisposable
 
   public ReplayApplianceOptions Options { get; private set; }
 
+  // OPTIONS: In milliseconds.
+  private const int REQUEST_TIMEOUT = 5000;
+  private const int ERROR_DELAY = 100;
+
   private TcpListener Listener = null!;
   protected ReplayAppliance ReplayAppliance = null!;
   private SessionIDGenerator IDGenerator = new SessionIDGenerator();
@@ -45,65 +49,33 @@ public class SessionPrimer : IDisposable
 
     Task? testMonitor = CreateTestSessionMonitor();
 
+    Listener = new TcpListener(IPAddress.Parse(Options.ServiceAddress), Options.ServicePort);
+    Listener.Start();
+
     var mainTask = Task.Factory.StartNew(() =>
     {
-      Listener = new TcpListener(IPAddress.Any, Options.ServicePort);
-      Listener.Start();
-
       while (this.IsWorking)
       {
-
         try
         {
-          var client = Listener.AcceptTcpClient();
-          Log.Info("Client connected.");
-
-          using (client)
-          using (NetworkStream stream = client.GetStream())
+          using (var client = Listener.AcceptTcpClient())
           {
-            var id = IDGenerator.GetNextSessionID();
-            var sessOps = SessionRequester.ReadMessageFromStream<SessionOptions>(stream);
-
-            // Make the session active!
-            this.BeginSession(id, sessOps);
-
-            var response = new SessionRequestResponse()
-            {
-              Code = SessionRequestResponse.CODE_OK,
-              Message = string.Empty,
-              SessionId = id
-            };
-            string responseContent = JsonSerializer.Serialize(response);
-
-            string responseJson = $"--START--{responseContent}--END--";
-            byte[] responseBytes = Encoding.UTF8.GetBytes(responseJson);
-
-            stream.Write(responseBytes, 0, responseBytes.Length);
-            stream.Flush();
-
-            Log.Info($"Sent: {responseJson}");
-          }
-        }
-        catch (SocketException sex)
-        {
-          // This is the expected behaviour.
-          if (!IsWorking)
-          {
-            Log.Info("Shutdown complete!");
-          }
-          else
-          {
-            // OOPS!  Rethrow it!
-            throw;
+            if (!IsWorking) { break; }
+            HandleRequest(client);
           }
         }
         catch (Exception ex)
         {
-          Log.Info($"Error: {ex.Message}");
-          EndListen();
+          // Closing the front door also ends up here.
+          if (!IsWorking) { break; }
+
+          // One bad client may not close the door for everyone else.
+          Log.Error($"Session request failed: {ex.Message}");
+          Thread.Sleep(ERROR_DELAY);
         }
       }
 
+      Log.Info("Shutdown complete!");
     });
 
     int len = testMonitor != null ? 2 : 1;
@@ -119,6 +91,57 @@ public class SessionPrimer : IDisposable
     }
 
     return res;
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  private void HandleRequest(TcpClient client)
+  {
+    client.ReceiveTimeout = REQUEST_TIMEOUT;
+    client.SendTimeout = REQUEST_TIMEOUT;
+
+    using (NetworkStream stream = client.GetStream())
+    {
+      SessionRequestResponse response = CreateSession(stream);
+      string responseContent = JsonSerializer.Serialize(response);
+
+      string responseJson = $"{SessionRequester.RESPONSE_PREFIX}{responseContent}{SessionRequester.MESSAGE_SUFFIX}";
+      byte[] responseBytes = Encoding.UTF8.GetBytes(responseJson);
+
+      stream.Write(responseBytes, 0, responseBytes.Length);
+      stream.Flush();
+    }
+  }
+
+  // --------------------------------------------------------------------------------------------------------------------------
+  private SessionRequestResponse CreateSession(NetworkStream stream)
+  {
+    try
+    {
+      var sessOps = SessionRequester.ReadMessageFromStream<SessionOptions>(stream, SessionRequester.REQUEST_PREFIX);
+
+      string? problem = sessOps.GetProblem();
+      if (problem != null) { throw new InvalidOperationException(problem); }
+
+      // Make the session active!
+      var id = IDGenerator.GetNextSessionID();
+      this.BeginSession(id, sessOps);
+
+      return new SessionRequestResponse()
+      {
+        Code = SessionRequestResponse.CODE_OK,
+        Message = string.Empty,
+        SessionId = id
+      };
+    }
+    catch (Exception ex)
+    {
+      Log.Error($"Could not start a session: {ex.Message}");
+      return new SessionRequestResponse()
+      {
+        Code = SessionRequestResponse.CODE_ERROR,
+        Message = ex.Message
+      };
+    }
   }
 
   // --------------------------------------------------------------------------------------------------------------------------
@@ -173,7 +196,8 @@ public class SessionPrimer : IDisposable
                 PlayerNames = new string[] { "Joe", "Archie" },
                 MaxPlayerCount = 2,
                 TotalInputSize = 10,
-                ConnectTimeout = GGPOConsts.DEFAULT_CONNECT_TIMEOUT      // A very long timeout period is OK!
+                ConnectTimeout = GGPOConsts.DEFAULT_CONNECT_TIMEOUT,      // A very long timeout period is OK!
+                JoinTimeout = GGPOConsts.NO_TIMEOUT
               });
             }
           }
@@ -261,6 +285,7 @@ public class SessionIDGenerator : ISessionIDGenerator
         }
         else
         {
+          LastSessionID = res;
           return res;
         }
       }

@@ -27,7 +27,7 @@ namespace funscrew
     const int PLAYER_INPUT_BUFFER_SIZE = 60 * 10;     //  0x70;
 
     // OPTIONS:
-    const int MAX_PLAYERS = 2;
+    public const int MAX_PLAYERS = 2;
 
     /// <summary>
     /// Used to track what should be the expected starting frame on merge operations when a given buffer is empty!
@@ -136,6 +136,9 @@ namespace funscrew
       int useFrame = frame == -1 ? SyncedBaseFrame : frame;
       ReplayFile.CompleteWrite(reason, errReason, string.Empty);
       RecordingComplete = true;
+
+      // Nobody can watch a replay without any frames.
+      if (SyncedBaseFrame == 1) { File.Delete(FilePath); }
     }
 
     // -----------------------------------------------------------------------------------------------------------------------
